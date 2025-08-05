@@ -1,0 +1,25 @@
+﻿
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.14.36301.6 d17.14
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "SigInspector", "SigInspector\SigInspector.csproj", "{AFFD456B-078A-425C-AC71-B7BD6B68CAB4}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{AFFD456B-078A-425C-AC71-B7BD6B68CAB4}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{AFFD456B-078A-425C-AC71-B7BD6B68CAB4}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{AFFD456B-078A-425C-AC71-B7BD6B68CAB4}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{AFFD456B-078A-425C-AC71-B7BD6B68CAB4}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(ExtensibilityGlobals) = postSolution
+		SolutionGuid = {BFE875F0-3EAC-4873-A5F7-F5709D1A2A66}
+	EndGlobalSection
+EndGlobal
