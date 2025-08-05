@@ -1,4 +1,5 @@
 ﻿using System.Collections.Concurrent;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 
 namespace SigInspector;
@@ -15,22 +16,89 @@ internal class Program
     private static int filesScanned = 0;
     private static int signaturesFound = 0;
     private static int signaturesValidated = 0;
+    private static int blacklistedCount = 0;
+    private static Dictionary<int, (string signature, string file, int line)> invalidEntryMap
+    = new();
 
-    private static void Main()
+
+    static void Main()
     {
-        var exePath = GetExecutablePath();
-        SigScanner.LoadExecutable(exePath);
+        var config = LoadConfig();
 
-        var scanFolder = GetScanFolder();
+        if(string.IsNullOrWhiteSpace(config.ExecutablePath) || !File.Exists(config.ExecutablePath))
+        {
+            config.ExecutablePath = GetExecutablePath(config);
+            SaveConfig(config);
+        }
+
+        SigScanner.LoadExecutable(config.ExecutablePath);
+
+        string scanFolder = GetScanFolder();
 
         while(true)
         {
-            RunScan(scanFolder);
+            RunScan(scanFolder, config);
 
-            Console.WriteLine("\nPress ENTER to re-scan...");
-            while(Console.ReadKey(true).Key != ConsoleKey.Enter) { }
-
-            Console.Clear();
+            Console.WriteLine("\nPress ENTER to re-scan, SPACE to choose new folder, V to toggle valid output, or B to blacklist invalid signature...");
+            if(blacklistedCount > 0)
+            {
+                Console.WriteLine($"(Note: {blacklistedCount} blacklisted entries were hidden. Press P to purge blacklist.)");
+            }
+            while(true)
+            {
+                var key = Console.ReadKey(true).Key;
+                if(key == ConsoleKey.Enter)
+                {
+                    Console.Clear();
+                    break;
+                }
+                else if(key == ConsoleKey.Spacebar)
+                {
+                    scanFolder = GetScanFolder();
+                    Console.Clear();
+                    break;
+                }
+                else if(key == ConsoleKey.V)
+                {
+                    config.ShowValidSignatures = !config.ShowValidSignatures;
+                    SaveConfig(config);
+                    Console.WriteLine($"Valid signature output is now {(config.ShowValidSignatures ? "ENABLED" : "DISABLED")}");
+                }
+                else if(key == ConsoleKey.B)
+                {
+                    Console.Write("Enter entry number to blacklist: ");
+                    var input = Console.ReadLine();
+                    if(int.TryParse(input, out int number) && invalidEntryMap.TryGetValue(number, out var entry))
+                    {
+                        var bl = new BlacklistedEntry { FilePath = entry.file, Signature = entry.signature };
+                        if(!config.Blacklist.Contains(bl))
+                        {
+                            config.Blacklist.Add(bl);
+                            SaveConfig(config);
+                            Console.WriteLine("Blacklisted.");
+                        }
+                        else
+                        {
+                            Console.WriteLine("Already blacklisted.");
+                        }
+                    }
+                    else
+                    {
+                        Console.WriteLine("Invalid number.");
+                    }
+                }
+                else if(key == ConsoleKey.P)
+                {
+                    Console.Write("Are you sure you want to purge all blacklist entries? (y/n): ");
+                    var confirm = Console.ReadLine();
+                    if(confirm?.ToLowerInvariant() == "y")
+                    {
+                        config.Blacklist.Clear();
+                        SaveConfig(config);
+                        Console.WriteLine("Blacklist purged.");
+                    }
+                }
+            }
         }
     }
 
@@ -50,8 +118,13 @@ internal class Program
         }
     }
 
-    private static void RunScan(string scanFolder)
+    private static void RunScan(string scanFolder, Config config)
     {
+        var blacklistSet = config.Blacklist.ToHashSet();
+        invalidEntryMap.Clear();    
+        int entryCounter = 1;
+        blacklistedCount = 0;
+
         var signatureLocations = new ConcurrentDictionary<string, ConcurrentBag<(string filePath, int lineNumber)>>();
         var validationResults = new ConcurrentDictionary<string, bool>();
 
@@ -126,25 +199,65 @@ internal class Program
         }
 
         Console.WriteLine("\n=== Invalid Signatures ===");
+
         foreach(var sig in invalid)
         {
-            Console.WriteLine(sig);
-            foreach(var (file, line) in signatureLocations[sig])
+            if(!signatureLocations.TryGetValue(sig, out var locations))
             {
-                Console.WriteLine($"  at {file} (line {line})");
+                continue;
+            }
+
+            var grouped = locations
+                .GroupBy(x => x.filePath)
+                .OrderBy(g => g.Key);
+
+            bool anyShown = false;
+
+            foreach(var group in grouped)
+            {
+                foreach(var (file, line) in group.OrderBy(x => x.lineNumber))
+                {
+                    var entry = new BlacklistedEntry { FilePath = file, Signature = sig };
+
+
+                    if(blacklistSet.Contains(entry))
+                    {
+                        blacklistedCount++;
+                        continue;
+                    }
+
+                    if(!anyShown)
+                    {
+                        Console.WriteLine(sig);
+                        anyShown = true;
+                    }
+
+                    Console.WriteLine($"  [{entryCounter}] at {file} (line {line})");
+                    invalidEntryMap[entryCounter++] = (sig, file, line);
+                }
             }
         }
-        /*
-        Console.WriteLine("\n=== Valid Signatures ===");
-        foreach(var sig in valid)
+
+        if(config.ShowValidSignatures)
         {
-            Console.WriteLine(sig);
-            foreach(var (file, line) in signatureLocations[sig])
+            Console.WriteLine("\n=== Valid Signatures ===");
+
+            foreach(var sig in valid)
             {
-                Console.WriteLine($"  at {file} (line {line})");
+                Console.WriteLine(sig);
+
+                if(signatureLocations.TryGetValue(sig, out var locations))
+                {
+                    foreach(var group in locations.GroupBy(x => x.filePath).OrderBy(g => g.Key))
+                    {
+                        foreach(var (file, line) in group.OrderBy(x => x.lineNumber))
+                        {
+                            Console.WriteLine($"  at {file} (line {line})");
+                        }
+                    }
+                }
             }
         }
-        */
     }
 
     private static bool IsAllWildcards(string signature)
@@ -165,19 +278,12 @@ internal class Program
         Console.Write($"\rFiles: {filesScanned} | Signatures found: {sigsFound} | Validated: {sigsValidated}");
     }
 
-    private static string GetExecutablePath()
+    private static string GetExecutablePath(Config config)
     {
-        const string configFile = "sigscanner_target.txt";
-
-        if(File.Exists(configFile))
+        if(!string.IsNullOrWhiteSpace(config.ExecutablePath) && IsValidExe(config.ExecutablePath))
         {
-            var savedPath = File.ReadAllText(configFile).Trim().Trim('"');
-
-            if(IsValidExe(savedPath))
-            {
-                Console.WriteLine($"Using previously saved exe: {savedPath}");
-                return savedPath;
-            }
+            Console.WriteLine($"Using previously saved exe: {config.ExecutablePath}");
+            return config.ExecutablePath!;
         }
 
         while(true)
@@ -187,7 +293,8 @@ internal class Program
 
             if(!string.IsNullOrWhiteSpace(input) && IsValidExe(input))
             {
-                File.WriteAllText(configFile, input);
+                config.ExecutablePath = input;
+                SaveConfig(config);
                 return input;
             }
 
@@ -237,5 +344,28 @@ internal class Program
                 stack.Push(dir);
             }
         }
+    }
+
+    const string ConfigFileName = "sigscanner_config.json";
+
+    static Config LoadConfig()
+    {
+        if(File.Exists(ConfigFileName))
+        {
+            try
+            {
+                var json = File.ReadAllText(ConfigFileName);
+                return JsonSerializer.Deserialize<Config>(json) ?? new Config();
+            }
+            catch { }
+        }
+
+        return new Config();
+    }
+
+    static void SaveConfig(Config config)
+    {
+        var json = JsonSerializer.Serialize(config, new JsonSerializerOptions { WriteIndented = true });
+        File.WriteAllText(ConfigFileName, json);
     }
 }
