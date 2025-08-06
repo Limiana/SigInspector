@@ -1,6 +1,7 @@
 ﻿using System.Collections.Concurrent;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using TextCopy;
 
 namespace SigInspector;
 
@@ -39,7 +40,9 @@ internal class Program
         {
             RunScan(scanFolder, config);
 
-            Console.WriteLine("\nPress ENTER to re-scan, SPACE to choose new folder, V to toggle valid output, or B to blacklist invalid signature...");
+            Console.WriteLine("\nPress ENTER to re-scan, SPACE to choose new folder, V to toggle valid output, B to blacklist invalid signature...");
+            Console.WriteLine("Or press a number key (1–9) to copy that invalid signature to clipboard.");
+
             if(blacklistedCount > 0)
             {
                 Console.WriteLine($"(Note: {blacklistedCount} blacklisted entries were hidden. Press P to purge blacklist.)");
@@ -96,6 +99,30 @@ internal class Program
                         config.Blacklist.Clear();
                         SaveConfig(config);
                         Console.WriteLine("Blacklist purged.");
+                    }
+                }
+                else if((key >= ConsoleKey.D1 && key <= ConsoleKey.D9) ||
+                        (key >= ConsoleKey.NumPad1 && key <= ConsoleKey.NumPad9))
+                {
+                    int number = key >= ConsoleKey.D1 && key <= ConsoleKey.D9
+                        ? key - ConsoleKey.D0
+                        : key - ConsoleKey.NumPad0;
+
+                    if(invalidEntryMap.TryGetValue(number, out var entry))
+                    {
+                        try
+                        {
+                            TextCopy.ClipboardService.SetText(entry.signature);
+                            Console.WriteLine($"Signature [{number}] copied to clipboard.");
+                        }
+                        catch
+                        {
+                            Console.WriteLine("Failed to copy to clipboard.");
+                        }
+                    }
+                    else
+                    {
+                        Console.WriteLine("Invalid number.");
                     }
                 }
             }
