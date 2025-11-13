@@ -5,7 +5,7 @@ using TextCopy;
 
 namespace SigInspector;
 
-internal class Program
+public static partial class Program
 {
     private static readonly Regex SignatureRegex = new(
     "\"([A-Fa-f0-9?]{2}(?: [A-Fa-f0-9?]{2})+)\"",
@@ -20,12 +20,14 @@ internal class Program
     private static int blacklistedCount = 0;
     private static Dictionary<int, (string signature, string file, int line)> invalidEntryMap
     = new();
+    private static readonly ConcurrentDictionary<string, string> invalidReasons = new();
+
+    static Config config;
 
 
     static void Main()
     {
-        var config = LoadConfig();
-
+        config = LoadConfig();
         if(string.IsNullOrWhiteSpace(config.ExecutablePath) || !File.Exists(config.ExecutablePath))
         {
             config.ExecutablePath = GetExecutablePath(config);
@@ -40,7 +42,7 @@ internal class Program
         {
             RunScan(scanFolder, config);
 
-            Console.WriteLine("\nPress ENTER to re-scan, SPACE to choose new folder, V to toggle valid output, B to blacklist invalid signature...");
+            Console.WriteLine("\nPress ENTER to re-scan, SPACE to choose new folder, V to toggle valid output, B to blacklist invalid signature, C to toggle colors.");
             Console.WriteLine("Or press a number key (1–9) to copy that invalid signature to clipboard.");
 
             if(blacklistedCount > 0)
@@ -125,6 +127,12 @@ internal class Program
                         Console.WriteLine("Invalid number.");
                     }
                 }
+                else if(key == ConsoleKey.C)
+                {
+                    config.EnableColors = !config.EnableColors;
+                    SaveConfig(config);
+                    Console.WriteLine($"Colored output is now {(config.EnableColors ? "ENABLED" : "DISABLED")}");
+                }
             }
         }
     }
@@ -169,21 +177,23 @@ internal class Program
             {
                 var lines = File.ReadAllLines(filePath);
 
+                bool inBlockComment = false;
+
                 for(var i = 0; i < lines.Length; i++)
                 {
-                    var matches = SignatureRegex.Matches(lines[i]);
+                    var originalLine = lines[i];
+                    var line = RemoveComments(originalLine, ref inBlockComment);
+                    if(string.IsNullOrWhiteSpace(line)) { continue; }
+
+                    var matches = SignatureRegex.Matches(line);
                     foreach(Match match in matches)
                     {
                         var signature = match.Groups[1].Value.ToUpperInvariant();
 
-                        if(IsAllWildcards(signature))
-                        {
-                            continue;
-                        }
+                        if(IsAllWildcards(signature)) { continue; }
 
                         var bag = signatureLocations.GetOrAdd(signature, _ => []);
                         bag.Add((filePath, i + 1));
-
                         Interlocked.Increment(ref signaturesFound);
                     }
                 }
@@ -197,12 +207,26 @@ internal class Program
             }
         });
 
+        Console.Write("\r" + new string(' ', Console.WindowWidth - 1) + "\r");
         Console.WriteLine("Validating signatures...");
 
         Parallel.ForEach(signatureLocations.Keys, signature =>
         {
             var results = SigScanner.ScanAllText(signature);
-            validationResults[signature] = results.Length == 1;
+            bool isValid = results.Length == 1;
+            validationResults[signature] = isValid;
+
+            if(!isValid)
+            {
+                if(results.Length == 0)
+                {
+                    invalidReasons[signature] = "not found";
+                }
+                else
+                {
+                    invalidReasons[signature] = $"found {results.Length} times";
+                }
+            }
 
             Interlocked.Increment(ref signaturesValidated);
             ShowProgress(filesScanned, signaturesFound, signaturesValidated);
@@ -225,7 +249,8 @@ internal class Program
             }
         }
 
-        Console.WriteLine("\n=== Invalid Signatures ===");
+        WriteLineWithColor("\n=== Invalid Signatures ===", ConsoleColor.Red);
+
 
         foreach(var sig in invalid)
         {
@@ -255,11 +280,14 @@ internal class Program
 
                     if(!anyShown)
                     {
-                        Console.WriteLine(sig);
+                        string reason = invalidReasons.TryGetValue(sig, out var r) ? $" ({r})" : "";
+                        WriteWithColor($"{sig}", ConsoleColor.Gray);
+                        WriteLineWithColor($"{reason}", ConsoleColor.DarkRed);
                         anyShown = true;
                     }
-
-                    Console.WriteLine($"  [{entryCounter}] at {file} (line {line})");
+                    WriteWithColor("  [", ConsoleColor.DarkGray);
+                    WriteWithColor($"{entryCounter}", ConsoleColor.DarkYellow);
+                    WriteLineWithColor($"] at {file} (line {line})", ConsoleColor.DarkGray);
                     invalidEntryMap[entryCounter++] = (sig, file, line);
                 }
             }
@@ -267,11 +295,11 @@ internal class Program
 
         if(config.ShowValidSignatures)
         {
-            Console.WriteLine("\n=== Valid Signatures ===");
+            WriteLineWithColor("\n=== Valid Signatures ===", ConsoleColor.Green);
 
             foreach(var sig in valid)
             {
-                Console.WriteLine(sig);
+                WriteLineWithColor(sig, ConsoleColor.Gray);
 
                 if(signatureLocations.TryGetValue(sig, out var locations))
                 {
@@ -279,7 +307,7 @@ internal class Program
                     {
                         foreach(var (file, line) in group.OrderBy(x => x.lineNumber))
                         {
-                            Console.WriteLine($"  at {file} (line {line})");
+                            WriteLineWithColor($"  at {file} (line {line})", ConsoleColor.DarkGray);
                         }
                     }
                 }
@@ -287,22 +315,11 @@ internal class Program
         }
     }
 
-    private static bool IsAllWildcards(string signature)
-    {
-        var tokens = signature.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        foreach(var token in tokens)
-        {
-            if(token != "??")
-            {
-                return false;
-            }
-        }
-        return true;
-    }
-
     private static void ShowProgress(int filesScanned, int sigsFound, int sigsValidated)
     {
-        Console.Write($"\rFiles: {filesScanned} | Signatures found: {sigsFound} | Validated: {sigsValidated}");
+        Console.Write(
+            $"\rFiles: {filesScanned} | Signatures found: {sigsFound} | Validated: {sigsValidated}"
+        );
     }
 
     private static string GetExecutablePath(Config config)
@@ -373,26 +390,4 @@ internal class Program
         }
     }
 
-    const string ConfigFileName = "sigscanner_config.json";
-
-    static Config LoadConfig()
-    {
-        if(File.Exists(ConfigFileName))
-        {
-            try
-            {
-                var json = File.ReadAllText(ConfigFileName);
-                return JsonSerializer.Deserialize<Config>(json) ?? new Config();
-            }
-            catch { }
-        }
-
-        return new Config();
-    }
-
-    static void SaveConfig(Config config)
-    {
-        var json = JsonSerializer.Serialize(config, new JsonSerializerOptions { WriteIndented = true });
-        File.WriteAllText(ConfigFileName, json);
-    }
 }

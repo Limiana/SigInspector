@@ -10,4 +10,5 @@ class Config
     public string ExecutablePath { get; set; } = "";
     public bool ShowValidSignatures { get; set; } = true;
     public List<BlacklistedEntry> Blacklist { get; set; } = new();
+    public bool EnableColors { get; set; } = true;
 }
